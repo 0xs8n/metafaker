@@ -212,7 +212,7 @@ const WRITERS = {
     flashOff: [16], flashFired: 25, metering: [5],
     lensTags: ['make', 'model', 'info'], lensMake: 'Apple',
     gpsVersion: null, dirRef: 'T',
-    extras: { focalEquiv: true, digitalZoom: 'zoom', sensing: true, sceneType: true },
+    extras: { focalEquiv: true, digitalZoom: 'zoom', sensing: true, sceneType: true, gpsMotion: true, subjectArea: true },
   },
   google: {
     kind: 'phone',
@@ -613,7 +613,6 @@ export const EARLIEST_CAPTURE = new Date(Math.min(...OFFERED.map(c => Math.max(
   new Date(`${c.released}T00:00:00`).getTime(),
   c.firmwareDate ? new Date(`${c.firmwareDate}T00:00:00`).getTime() : 0))));
 
-
 // ── Tag registration ─────────────────────────────────────────────
 
 const TAG_OFFSET_TIME           = 0x9010;
@@ -663,6 +662,64 @@ const digits = n => Array.from({ length: n }, () => '0123456789'[Math.floor(rnd(
 const APPLE_ZOOM_SHARE = 0.327;
 const APPLE_ZOOM = [[0, 1.0003], [0.05, 1.003], [0.1, 1.02], [0.2, 1.03], [0.3, 1.145], [0.4, 1.317], [0.5, 1.538],
   [0.6, 1.728], [0.7, 1.843], [0.8, 2.541], [0.9, 3.39], [0.95, 4.16], [1, 5.232]];
+// An iPhone's GPS block also carries the phone's motion and heading, and real
+// Adobe exports keep them: of 3,769 iPhone photos with GPS on Commons (256
+// uploaders, the eight models listed, read 2026-12-10 through the API), 91 to
+// 100% per model carry GPSImgDirection, GPSDestBearing and GPSSpeed, and so do
+// the Adobe exports among them (56 of 60 the heading, 58 of 60 the speed). Uploader-weighted: speed is
+// exactly 0 (written 0/1) in 54.5%, otherwise drawn from the quantiles below
+// in km/h (ref K in every file); the heading is close to uniform; DestBearing
+// equals ImgDirection in 3,616 of 3,621; the refs are magnetic (M) in 10.8%,
+// true north (T) otherwise, the phone's own setting rather than its model's.
+// All three are Apple's float32 rationals. Their absence was itself a sign:
+// every output with GPS lacked them.
+const APPLE_SPEED_ZERO = 0.545;
+const APPLE_SPEED = [[0, 0.002], [0.05, 0.017], [0.1, 0.037], [0.25, 0.112], [0.5, 0.305], [0.75, 0.855],
+  [0.9, 2.59], [0.95, 5.585], [0.99, 33.566], [1, 155.915]];
+const APPLE_MAGNETIC = 0.108;
+// GPSHPositioningError, which the API does not report, read from the files
+// themselves: 18 iPhone files with GPS (Adobe exports and originals, about five
+// uploaders, so a thin sample), every one carrying it as a float32 rational.
+// Metres, quantiles of those 18 values, drawn between them geometrically.
+const APPLE_HPOS = [[0, 2.75], [0.1, 4.76], [0.25, 5.96], [0.5, 13.53], [0.75, 50.31], [0.9, 212.47], [1, 6764.85]];
+// SubjectArea (centre x, y, width, height in the landscape capture frame):
+// present in 24 of 24 iPhone files read (21 Adobe exports), centred within
+// about ±0.8% of the frame, the box 54.3-57.6% × 44.0-46.0% of the frame in 19
+// and 27.5-28.9% × 22.0% in 5. Exports keep the phone's values, in the
+// unrotated capture frame even for an upright photo.
+const APPLE_SUBJECT_LARGE = 19 / 24;
+
+/** A value between measured quantiles; `geometric` interpolates on a log scale. */
+function drawQuantiles(table, geometric = false) {
+  const u = rnd();
+  let i = 1;
+  while (i < table.length - 1 && table[i][0] < u) i++;
+  const [q0, v0] = table[i - 1], [q1, v1] = table[i];
+  const t = (u - q0) / (q1 - q0);
+  return geometric ? v0 * Math.pow(v1 / v0, t) : v0 + t * (v1 - v0);
+}
+
+/** The iPhone GPS motion tags, as the phone writes them and Adobe keeps them. */
+function appleGpsMotion() {
+  const ref = rnd() < APPLE_MAGNETIC ? 'M' : 'T';
+  const heading = ratFloat32(rnd() * 360);
+  return {
+    speed: rnd() < APPLE_SPEED_ZERO ? [0, 1] : ratFloat32(drawQuantiles(APPLE_SPEED)),
+    ref, heading,
+    hpos: ratFloat32(drawQuantiles(APPLE_HPOS, true)),
+  };
+}
+
+/** An iPhone's SubjectArea for its capture frame (landscape, as the phone stores it). */
+function appleSubjectArea(frame) {
+  const [fw, fh] = frame[0] >= frame[1] ? frame : [frame[1], frame[0]];
+  const large = rnd() < APPLE_SUBJECT_LARGE;
+  const w = large ? 0.543 + rnd() * 0.033 : 0.275 + rnd() * 0.014;
+  const h = large ? 0.440 + rnd() * 0.020 : 0.2196 + rnd() * 0.0008;
+  const cx = 0.492 + rnd() * 0.010, cy = 0.492 + rnd() * 0.010;
+  return [Math.round(cx * fw), Math.round(cy * fh), Math.round(w * fw), Math.round(h * fh)];
+}
+
 function drawAppleZoom(frameShort) {
   const u = rnd();
   let i = 1;
@@ -886,8 +943,12 @@ export function generateFake(options = {}) {
   p["Exif"][E.ExposureBiasValue] = w.expComp === 1 ? reduce(Math.round(biasStops * 3), 3) : [Math.round(biasStops * w.expComp), w.expComp];
   if (w.maxAperture === 'apex')          p["Exif"][E.MaxApertureValue] = lens && lens.apex ? lens.apex : ratFixed(2 * Math.log2(widest), 100);
   else if (w.maxAperture === 'eighth')   p["Exif"][E.MaxApertureValue] = eighthStopAperture(apertureAtFocal);
-  else if (w.maxAperture === 256)        p["Exif"][E.MaxApertureValue] = [Math.round(2 * Math.log2(widest) * 256), 256];
-  else if (w.maxAperture)                p["Exif"][E.MaxApertureValue] = ratFixed(2 * Math.log2(widest), w.maxAperture);
+  // Sony and Fujifilm write the lens's widest aperture at the focal length
+  // used, as Canon does: real Sony exports with an FE 70-200mm F2.8 carry
+  // f/2.8. The body's widest aperture across all its lenses (f/1.4) used to be
+  // written for every lens, even an f/4 zoom.
+  else if (w.maxAperture === 256)        p["Exif"][E.MaxApertureValue] = [Math.round(2 * Math.log2(apertureAtFocal) * 256), 256];
+  else if (w.maxAperture)                p["Exif"][E.MaxApertureValue] = ratFixed(2 * Math.log2(apertureAtFocal), w.maxAperture);
   p["Exif"][E.MeteringMode] = meteringMode;
   if (w.extras.lightSource != null) p["Exif"][E.LightSource] = w.extras.lightSource;
   p["Exif"][E.Flash] = flash;
@@ -931,6 +992,7 @@ export function generateFake(options = {}) {
   else if (zoom) p["Exif"][E.DigitalZoomRatio] = zoom;
   if (w.extras.focalEquiv) p["Exif"][E.FocalLengthIn35mmFilm] = focalEquiv;
   p["Exif"][E.SceneCaptureType] = sceneCapture;
+  if (w.extras.subjectArea) p["Exif"][E.SubjectArea] = appleSubjectArea(cam.modes[0]);
   if (w.extras.gainControl) p["Exif"][E.GainControl] = iso < 400 ? 0 : iso < 1600 ? 1 : 2;
   if (w.extras.contrast) { p["Exif"][E.Contrast] = 0; p["Exif"][E.Saturation] = 0; p["Exif"][E.Sharpness] = 0; }
   else if (w.extras.sharpness) p["Exif"][E.Sharpness] = 0;
@@ -952,6 +1014,16 @@ export function generateFake(options = {}) {
   p["GPS"][G.GPSAltitudeRef]  = loc.alt < 0 ? 1 : 0;
   p["GPS"][G.GPSAltitude]     = [Math.round(Math.abs(loc.alt) * 100), 100];
   p["GPS"][G.GPSTimeStamp]    = [[utc.getUTCHours(), 1], [utc.getUTCMinutes(), 1], [utc.getUTCSeconds(), 1]];
+  if (w.extras.gpsMotion) {
+    const m = appleGpsMotion();
+    p["GPS"][G.GPSSpeedRef]          = "K";
+    p["GPS"][G.GPSSpeed]             = m.speed;
+    p["GPS"][G.GPSImgDirectionRef]   = m.ref;
+    p["GPS"][G.GPSImgDirection]      = m.heading;
+    p["GPS"][G.GPSDestBearingRef]    = m.ref;
+    p["GPS"][G.GPSDestBearing]       = m.heading;
+    p["GPS"][G.GPSHPositioningError] = m.hpos;
+  }
   if (w.extras.status)   p["GPS"][G.GPSStatus]   = "A";
   if (w.extras.mapDatum) p["GPS"][G.GPSMapDatum] = "WGS-84";
   p["GPS"][G.GPSDateStamp] = fmtGpsDate(utc);

@@ -1017,6 +1017,44 @@ function appliedCrop(imgW, imgH, frame, W, H, angle = 0, scale = 1) {
   return { top, left, bottom, right, angle: -angle * 180 / Math.PI };
 }
 
+/**
+ * The crop the XMP records, told against the claimed source rather than the
+ * user's input. The file presents as an export of the generated camera's own
+ * frame (a 3:2 raw for a body, a 4:3, 16:9 or 1:1 capture for a phone), so the
+ * rectangle is laid on a frame of that aspect: the aspect of the camera's
+ * nearest to the output's, which is exactly the one snapToCameraFrame chose
+ * whenever it reshaped the input. Measured against the input instead, the
+ * fractions named the input's own pixel grid (whole-pixel edges over its width
+ * and height, enough to read back 1179×2556 from a screenshot's output) and,
+ * for a body, disagreed with the claimed raw's 3:2 frame.
+ *
+ * Only aspects enter: the fractions are the same at any source size. The
+ * output's frame is fitted to the source, trimmed by up to 1.2% per edge as
+ * the render's own proportional crop is, at real-valued positions drawn here,
+ * then turned and scaled exactly as the pixels were. A non-photo has no
+ * camera aspects, so its source has the output's own shape.
+ */
+function claimedCrop(cam, W, H, angle = 0, scale = 1) {
+  const aOut = W / H;
+  let aSrc = aOut;
+  if (cam && cam.aspects && cam.aspects.length) {
+    let bestLoss = Infinity;
+    for (const t of cam.aspects) {
+      const loss = 1 - Math.min(aOut, t) / Math.max(aOut, t);
+      if (loss < bestLoss) { bestLoss = loss; aSrc = t; }
+    }
+  }
+  // The source frame in units of its height: aSrc wide, 1 high.
+  let fw = aSrc, fh = 1;
+  if (aOut >= aSrc) fh = aSrc / aOut; else fw = aOut;
+  const edge = () => 0.0005 + rnd() * 0.0115;
+  const l = edge(), r = edge(), t = edge(), b = edge();
+  const s = 1 - Math.max(l + r, t + b);
+  const w = fw * s, h = fh * s;
+  const frame = { x: (aSrc - w) * (l / (l + r)), y: (1 - h) * (t / (t + b)), w, h };
+  return appliedCrop(aSrc, 1, frame, W, H, angle, scale);
+}
+
 const PREVIEW_EDGE = 1600;
 
 /**
@@ -1125,7 +1163,7 @@ async function privacyRender(input, cam = {}) {
   if (minimal) {
     // Crop and downscale only, no rotation or sensor-pattern work.
     await drawRegion(ctx, input, frame, size.width, size.height, 1);
-    return finishRender(c, cam, appliedCrop(imgW, imgH, frame, size.width, size.height));
+    return finishRender(c, cam, claimedCrop(cam, size.width, size.height));
   }
 
   // 2. Rotation on about two images in three, 0.3–2.0° either way. Rotating
@@ -1172,7 +1210,7 @@ async function privacyRender(input, cam = {}) {
   // is the only setting at which the browser emits 4:4:4 chroma, which is what
   // an editor export uses. Everything lower is 4:2:0 and would contradict the
   // story the file tells. It is also the cleanest source for re-quantisation.
-  return finishRender(c, cam, appliedCrop(imgW, imgH, frame, size.width, size.height, angle, scale));
+  return finishRender(c, cam, claimedCrop(cam, size.width, size.height, angle, scale));
 }
 
 /**

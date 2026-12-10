@@ -166,6 +166,12 @@ background, and an extensionless JPEG with no MIME type. Outputs go to
   for Windows, the look's Copyright line exactly where the editor writes it;
   iPhone sources named `IMG_nnnn` with `.HEIC`, `.JPG`, `.jpeg` or `.JPEG`,
   HEIC at about 40% and recorded as converted.
+- **identities** — over 600 `generateFake()` identities: every iPhone carries
+  `GPSSpeed` (km/h), `GPSImgDirection` and an equal `GPSDestBearing` with a
+  T or M ref, `GPSHPositioningError` and a `SubjectArea` centred in its
+  landscape capture frame; speed is exactly 0 in about half and the heading
+  ref magnetic in a minority; and a Sony or Fujifilm `MaxApertureValue` lies
+  within the f-number range its lens name states.
 - **keep date** — with `Keep original date and time`, 150 identities each from
   an old and a recent kept date keep the exact Date Taken, export after the
   capture with a drawn delay, never later than now in the place's zone, on a
@@ -181,8 +187,10 @@ background, and an extensionless JPEG with no MIME type. Outputs go to
   `tools/us-land.json`; the exposure triangle agrees with the APEX tags within
   0.75 EV; an IFD1 thumbnail present; no JFIF or Google ICC tags;
   ExifImageWidth/Height absent, as Adobe drops them; ColorSpace sRGB whenever
-  the ICC profile is; the XMP crop rectangle and angle, applied to the input,
-  give the output's shape; and the sun is not below
+  the ICC profile is; an iPhone output carries the phone's GPS motion tags and
+  `SubjectArea`; the XMP crop rectangle and angle, laid on a frame of
+  one of the claimed camera's own aspects, give the output's shape, and its
+  edges do not land on the input's whole pixels; and the sun is not below
   -6° at the GPS position and time when the exposure indicates bright daylight
   (EV > 11). Stripped files must carry no metadata groups and validate clean.
 

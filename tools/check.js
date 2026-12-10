@@ -402,6 +402,10 @@ function exiftoolChecks(name, t, mode, info) {
     'ExifIFD tag 0xa434 LensModel requires ExifVersion 0230 or higher',
     'ExifIFD tag 0xa433 LensMake requires ExifVersion 0230 or higher',
     'ExifIFD tag 0xa432 LensInfo requires ExifVersion 0230 or higher',
+    // An iPhone writes GPSHPositioningError, a GPS 2.3 tag, and Lightroom
+    // rewrites GPSVersionID as 2.2.0.0, so a real Lightroom export of an
+    // iPhone photo with GPS carries this warning too.
+    'GPS tag 0x001f GPSHPositioningError requires GPSVersionID 2.3.0.0 or higher',
   ]);
   const unexpected = warnings.filter(w => !ADOBE_WARNINGS.has(w) && !/^\[minor\]/.test(w));
   assert(name, 'exiftool: only the Adobe-export validation warnings', unexpected.length === 0, unexpected.join(' | '));
@@ -414,6 +418,17 @@ function exiftoolChecks(name, t, mode, info) {
 
   const make = tag(t, 'Make', 'IFD0'), model = tag(t, 'Model', 'IFD0');
   assert(name, 'exiftool: Make/Model present', !!make && !!model, `Make=${make} Model=${model}`);
+  if (make === 'Apple') {
+    // Real iPhone exports with GPS keep the phone's motion tags and
+    // SubjectArea (91-100% per model on Commons); outputs once lacked all five.
+    const missing = ['GPSImgDirection', 'GPSImgDirectionRef', 'GPSDestBearing', 'GPSSpeed', 'GPSSpeedRef', 'GPSHPositioningError']
+      .filter(k => tag(t, k, 'GPS') === undefined);
+    if (tag(t, 'SubjectArea', 'ExifIFD') === undefined) missing.push('SubjectArea');
+    assert(name, "exiftool: an iPhone output carries the phone's GPS motion tags and SubjectArea", missing.length === 0, missing.join(', '));
+    const dir = num(tag(t, 'GPSImgDirection', 'GPS')), bearing = num(tag(t, 'GPSDestBearing', 'GPS'));
+    assert(name, 'exiftool: iPhone heading within 0-360 and DestBearing equal to it', dir >= 0 && dir < 360 && Math.abs(dir - bearing) < 1e-6,
+      `GPSImgDirection=${dir} GPSDestBearing=${bearing}`);
+  }
   const software = tag(t, 'Software', 'IFD0');
   assert(name, 'exiftool: Software is Adobe Camera Raw, Lightroom or Lightroom Classic',
     typeof software === 'string' && /^Adobe (Photoshop Camera Raw|Lightroom|Photoshop Lightroom Classic) [\d.]+ \((Macintosh|Windows)\)$/.test(software),
@@ -1101,6 +1116,73 @@ function sizeChecks(rows) {
   }
 }
 
+/**
+ * Per-identity facts over many generated photos, read from the piexif object:
+ * an iPhone carries the phone's GPS motion tags and SubjectArea, in the shapes
+ * real files have, and a Sony or Fujifilm body's MaxApertureValue is its
+ * lens's, not the body's widest over every lens.
+ */
+async function identitiesInBrowser(page, n) {
+  return page.evaluate(async (n) => {
+    const m = await import('/js/exif.js');
+    const E = window.piexif.ExifIFD, G = window.piexif.GPSIFD;
+    const rows = [];
+    for (let i = 0; i < n; i++) {
+      const g = m.generateFake({});
+      const e = g.piexif.Exif, gps = g.piexif.GPS;
+      const r = { writer: g.cam.writer, frame: g.cam.writer === 'apple' ? g.cam.modes[0] : null, lens: g.display.LensModel || null, f: g.display.FNumber };
+      if (g.cam.writer === 'apple') {
+        const rat = v => (Array.isArray(v) && v.length === 2 && v[1] ? v[0] / v[1] : null);
+        Object.assign(r, {
+          speedRef: gps[G.GPSSpeedRef], speed: rat(gps[G.GPSSpeed]), speedRaw: gps[G.GPSSpeed],
+          dirRef: gps[G.GPSImgDirectionRef], dir: rat(gps[G.GPSImgDirection]),
+          bearingRef: gps[G.GPSDestBearingRef], bearing: rat(gps[G.GPSDestBearing]),
+          hpos: rat(gps[G.GPSHPositioningError]), subject: e[E.SubjectArea] || null,
+        });
+      }
+      const mav = e[E.MaxApertureValue];
+      if (mav && mav[1]) r.maxF = Math.pow(2, mav[0] / mav[1] / 2);
+      rows.push(r);
+    }
+    return rows;
+  }, n);
+}
+
+function identityChecks(rows) {
+  const F = '(identities)';
+  const apple = rows.filter(r => r.writer === 'apple');
+  if (assert(F, 'identities: the draw includes iPhones', apple.length >= 20, `${apple.length} of ${rows.length}`)) {
+    const bad = apple.filter(r => !(r.speedRef === 'K' && r.speed >= 0 && (r.dirRef === 'T' || r.dirRef === 'M') && r.bearingRef === r.dirRef
+      && r.dir >= 0 && r.dir < 360 && r.bearing === r.dir && r.hpos > 0
+      && Array.isArray(r.subject) && r.subject.length === 4 && r.subject.every(v => Number.isInteger(v) && v > 0 && v < 65536)));
+    assert(F, "identities: every iPhone carries the phone's GPS motion tags and SubjectArea, well formed", bad.length === 0,
+      bad.slice(0, 2).map(r => JSON.stringify(r)).join(' | '));
+    const zero = apple.filter(r => r.speed === 0 && r.speedRaw[1] === 1).length / apple.length;
+    assert(F, 'identities: iPhone speed is 0/1 near the measured 54.5%', zero > 0.3 && zero < 0.8, zero.toFixed(2));
+    const magnetic = apple.filter(r => r.dirRef === 'M').length / apple.length;
+    assert(F, 'identities: iPhone heading ref is magnetic in a minority near the measured 10.8%', magnetic < 0.3, magnetic.toFixed(2));
+    const offCentre = apple.filter(r => {
+      if (!Array.isArray(r.subject)) return false;    // reported as missing above
+      const [fw, fh] = r.frame[0] >= r.frame[1] ? r.frame : [r.frame[1], r.frame[0]];
+      const [cx, cy, w, h] = r.subject;
+      return Math.abs(cx / fw - 0.5) > 0.01 || Math.abs(cy / fh - 0.5) > 0.01 || w > fw || h > fh;
+    });
+    assert(F, 'identities: iPhone SubjectArea is centred in its landscape capture frame', offCentre.length === 0,
+      offCentre.slice(0, 2).map(r => JSON.stringify(r.subject) + ' in ' + r.frame).join(' | '));
+  }
+  // A lens name states its widest aperture, a variable zoom as a range
+  // (FE 24-105mm F4 G OSS, XF55-200mmF3.5-4.8 R LM OIS).
+  const sf = rows.filter(r => (r.writer === 'sony' || r.writer === 'fuji') && r.lens && r.maxF);
+  const off = sf.filter(r => {
+    const mm = String(r.lens).match(/mm ?F(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?/);
+    if (!mm) return false;
+    const wide = +mm[1], tele = mm[2] ? +mm[2] : wide;
+    return r.maxF < wide * 0.97 || r.maxF > tele * 1.03 || r.maxF > r.f * 1.03;
+  });
+  assert(F, "identities: a Sony or Fujifilm MaxApertureValue is its lens's widest aperture, not the body's", off.length === 0,
+    off.slice(0, 3).map(r => `${r.lens} at f/${r.f}: max f/${r.maxF.toFixed(2)}`).join(' | '));
+}
+
 /** The real UI path: one of this run's own outputs, loaded again with Keep original date and time selected. */
 async function keepDateEndToEnd(page) {
   return page.evaluate(async () => {
@@ -1359,11 +1441,19 @@ function packetChecks({ digests, lcp, rawLp, acrMin, out }) {
 }
 
 /**
- * The XMP crop must describe what was done to the pixels: the corners it
- * names, in the input's pixel space and turned back by CropAngle, span a
- * rectangle with the output's own shape. Adobe's convention, measured on real
- * straightened exports, is a TL-to-BR diagonal of R(CropAngle)·(w, h).
+ * The XMP crop must tell a story the claimed camera could produce: laid on a
+ * source frame of one of that camera's own aspects (3:2 for a body's raw; 4:3,
+ * 16:9 or 1:1 for a phone; the output's own shape for a non-photo, which has
+ * no camera), its corners turned back by CropAngle span a rectangle with the
+ * output's shape. Adobe's convention, measured on real straightened exports,
+ * is a TL-to-BR diagonal of R(CropAngle)·(w, h) in the displayed source's
+ * pixels. And it must say nothing about the input: its edges, read against the
+ * input's own width and height, must not land on whole pixels, which once let
+ * a screenshot's output give back the screen's exact size.
  */
+const BODY_ASPECTS = [3 / 2, 2 / 3];
+const PHONE_ASPECTS = [4 / 3, 3 / 4, 16 / 9, 9 / 16, 1];
+const RAW_EXT = /\.(NEF|ARW|CR3|CR2|RAF|DNG|ORF|RW2)$/i;
 function cropChecks(name, t, info, src) {
   const g = k => num(tag(t, k, 'XMP-crs'));
   const hasCrop = String(tag(t, 'HasCrop', 'XMP-crs'));
@@ -1371,12 +1461,28 @@ function cropChecks(name, t, info, src) {
   const [L, T, R, B, A] = ['CropLeft', 'CropTop', 'CropRight', 'CropBottom', 'CropAngle'].map(g);
   const inside = [L, T, R, B].every(v => v >= 0 && v <= 1) && L < R && T < B && Math.abs(A) <= 2.0;
   assert(name, 'exiftool: crop rectangle inside the frame, angle within the rotation range', inside, `L=${L} T=${T} R=${R} B=${B} A=${A}`);
-  if (!src || !info.width) return;
-  const th = A * Math.PI / 180, dx = (R - L) * src.width, dy = (B - T) * src.height;
-  const w = dx * Math.cos(th) + dy * Math.sin(th), h = -dx * Math.sin(th) + dy * Math.cos(th);
-  const err = Math.abs(Math.log((w / h) / (info.width / info.height)));
-  assert(name, 'exiftool: crop rectangle and angle give the output shape (±1%)', err < 0.01,
-    `crop ${fmt(w, 0)}x${fmt(h, 0)} at ${A}° vs output ${info.width}x${info.height}`);
+  if (!info.width) return;
+  const outAspect = info.width / info.height;
+  const make = tag(t, 'Make');
+  const raw = String(tag(t, 'RawFileName', 'XMP-crs') || '');
+  const candidates = !make ? [outAspect] : RAW_EXT.test(raw) ? BODY_ASPECTS : PHONE_ASPECTS;
+  const th = A * Math.PI / 180;
+  const shapeErr = c => {
+    const dx = (R - L) * c, dy = (B - T);
+    const w = dx * Math.cos(th) + dy * Math.sin(th), h = -dx * Math.sin(th) + dy * Math.cos(th);
+    return Math.abs(Math.log((w / h) / outAspect));
+  };
+  const best = Math.min(...candidates.map(shapeErr));
+  assert(name, "exiftool: crop on the claimed camera's own frame gives the output shape (±1%)", best < 0.01,
+    `best error ${best.toFixed(4)} over aspects ${candidates.map(c => c.toFixed(3)).join(',')}, output ${info.width}x${info.height}, ${make ? (RAW_EXT.test(raw) ? 'body' : 'phone') : 'non-photo'}`);
+  if (!src || !src.width) return;
+  // Six written decimals: an edge that names a whole pixel of an N-pixel side
+  // lands within half a millionth of N of an integer.
+  const whole = (v, n) => Math.abs(v * n - Math.round(v * n)) <= 0.5e-6 * n + 1e-9;
+  const revealsW = whole(L, src.width) && whole(R, src.width);
+  const revealsH = whole(T, src.height) && whole(B, src.height);
+  assert(name, "privacy: the crop's edges do not land on the input's whole pixels", !(revealsW && revealsH),
+    `input ${src.width}x${src.height}: L=${L} R=${R} T=${T} B=${B}`);
 }
 
 // ── Main ─────────────────────────────────────────────────────────
@@ -1465,6 +1571,11 @@ async function main() {
       }
     } catch (e) {
       assert('(keep date)', 'keep date: checks ran without throwing', false, e.stack || e.message);
+    }
+    try {
+      identityChecks(await identitiesInBrowser(page, 600));
+    } catch (e) {
+      assert('(identities)', 'identities: checks ran without throwing', false, e.stack || e.message);
     }
     try {
       const cd = await chooseDateEndToEnd(page);
