@@ -1101,7 +1101,7 @@ function sizeChecks(rows) {
   }
 }
 
-/** The real UI path: one of this run's own outputs, loaded again with the box ticked. */
+/** The real UI path: one of this run's own outputs, loaded again with Keep original date and time selected. */
 async function keepDateEndToEnd(page) {
   return page.evaluate(async () => {
     const src = S.items.find(it => it.modBlob && it.fakeExif && it.inputClass?.isPhoto);
@@ -1113,9 +1113,9 @@ async function keepDateEndToEnd(page) {
     await App.loadFiles([new File([blob], 'keep-date-input.jpg', { type: 'image/jpeg' })]);
     const it = S.items[S.items.length - 1];
     App.select(it.id);
-    document.getElementById('chkKeepDate').checked = true;
+    document.getElementById('radDateKeep').checked = true;
     await App.randomize();
-    document.getElementById('chkKeepDate').checked = false;
+    document.getElementById('radDateRandom').checked = true;
     const out = await parseFileExif(it.modBlob);
     const got = out.DateTimeOriginal, modified = out.ModifyDate;
     const t = d => d instanceof Date ? d.getTime() : NaN;
@@ -1133,15 +1133,53 @@ async function keepDateTodayEndToEnd(page) {
     await App.loadFiles([new File([blob], 'no-date-input.jpg', { type: 'image/jpeg' })]);
     const it = S.items[S.items.length - 1];
     App.select(it.id);
-    document.getElementById('chkKeepDate').checked = true;
+    document.getElementById('radDateKeep').checked = true;
     await App.randomize();
-    document.getElementById('chkKeepDate').checked = false;
+    document.getElementById('radDateRandom').checked = true;
     const now = new Date(), today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const got = it.modBlob ? (await parseFileExif(it.modBlob)).DateTimeOriginal : null;
     return {
       isPhoto: !!it.inputClass?.isPhoto, error: it.error, dropped: it.keepDateDropped,
       got: got instanceof Date ? got.toDateString() : String(got), want: today0.toDateString(),
       reached: wallClockToUtc(today0, 'America/New_York').getTime() <= now.getTime() - 36e5,
+    };
+  });
+}
+
+/**
+ * The real UI path for Choose date and time: the picked minute becomes the
+ * Date Taken, with drawn seconds; nothing picked refuses to run; a date before
+ * every camera is replaced, and the page is told why.
+ */
+async function chooseDateEndToEnd(page) {
+  return page.evaluate(async () => {
+    const { parseFileExif } = await import('/js/exif.js');
+    const blob = await (await fetch('/testimg/landscape_normal.jpg')).blob();
+    App.reset();
+    await App.loadFiles([new File([blob], 'choose-date-input.jpg', { type: 'image/jpeg' })]);
+    const it = S.items[S.items.length - 1];
+    App.select(it.id);
+    const inp = document.getElementById('inpChooseDate');
+    document.getElementById('radDateChoose').checked = true;
+    inp.value = '';
+    await App.randomize();
+    const emptyRefused = !it.modBlob && !it.error;
+    inp.value = '2023-05-14T15:42';
+    await App.randomize();
+    const out = it.modBlob ? await parseFileExif(it.modBlob) : {};
+    const got = out.DateTimeOriginal, modified = out.ModifyDate;
+    const firstError = it.error, firstDropped = it.keepDateDropped;
+    inp.value = '2001-03-01T12:00';
+    await App.randomize();
+    const oldDropped = it.keepDateDropped, oldDate = it.fakeDate;
+    document.getElementById('radDateRandom').checked = true;
+    inp.value = '';
+    const t = d => d instanceof Date ? d.getTime() : NaN;
+    return {
+      emptyRefused, error: firstError, dropped: firstDropped,
+      got: got instanceof Date ? [got.getFullYear(), got.getMonth() + 1, got.getDate(), got.getHours(), got.getMinutes()].join('-') : String(got),
+      takenMs: t(got), modifiedMs: t(modified),
+      oldDropped, oldYear: oldDate instanceof Date ? oldDate.getFullYear() : null,
     };
   });
 }
@@ -1427,6 +1465,18 @@ async function main() {
       }
     } catch (e) {
       assert('(keep date)', 'keep date: checks ran without throwing', false, e.stack || e.message);
+    }
+    try {
+      const cd = await chooseDateEndToEnd(page);
+      assert('(choose date)', 'choose date: Randomize does nothing until a date is picked', cd.emptyRefused, 'an output was made');
+      assert('(choose date)', "choose date: the UI output's Date Taken is the picked date and minute", !cd.error && !cd.dropped && cd.got === '2023-5-14-15-42',
+        cd.error || `got ${cd.got} (${cd.dropped})`);
+      assert('(choose date)', "choose date: the UI output's Date Modified is after its Date Taken", cd.modifiedMs > cd.takenMs,
+        `taken ${cd.takenMs} modified ${cd.modifiedMs}`);
+      assert('(choose date)', 'choose date: a date before every camera is replaced and reported', cd.oldDropped === 'old' && cd.oldYear > 2001,
+        `${cd.oldDropped}, year ${cd.oldYear}`);
+    } catch (e) {
+      assert('(choose date)', 'choose date: checks ran without throwing', false, e.stack || e.message);
     }
 
     // Network privacy: everything must be local.

@@ -360,7 +360,38 @@
       padding: 2px 0 6px;
       color: var(--text);
     }
-    .option-row input[type="checkbox"] {
+    .option-group {
+      margin-bottom: 8px;
+    }
+    .option-group-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      padding-bottom: 4px;
+    }
+    .option-date {
+      padding: 0 0 8px 24px;
+    }
+    .option-date input {
+      width: 100%;
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 8px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color-scheme: light;
+    }
+    [data-theme="dark"] .option-date input {
+      color-scheme: dark;
+    }
+    .option-date input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    .option-row input[type="checkbox"],
+    .option-row input[type="radio"] {
       width: 16px;
       height: 16px;
       accent-color: var(--accent);

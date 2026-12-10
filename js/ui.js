@@ -137,9 +137,49 @@ function originalCaptureDate(exif) {
 }
 
 const KEEP_DATE_DROPPED = {
-  old: 'its original date is older than every camera the tool can name',
-  future: 'its original date and time have not happened yet in a US time zone',
+  keep: {
+    old: 'its original date is older than every camera the tool can name',
+    future: 'its original date and time have not happened yet in a US time zone',
+  },
+  choose: {
+    old: 'the chosen date is older than every camera the tool can name',
+    future: 'the chosen date and time have not happened yet in a US time zone',
+  },
 };
+
+/**
+ * Where the output's Date Taken comes from: 'random' (generated), 'keep' (the
+ * original's) or 'choose' (the picker's). For 'choose', `at` is the picked
+ * wall clock, or null when nothing valid is picked yet.
+ */
+function dateChoice() {
+  const source = document.querySelector('input[name="dateSource"]:checked')?.value || 'random';
+  if (source !== 'choose') return { source };
+  return { source, at: pickedDate(document.getElementById('inpChooseDate')?.value) };
+}
+
+/**
+ * The picker's datetime-local value ("2025-06-14T15:42") as a wall clock: a
+ * local Date whose fields are that reading, as generateFake expects. The
+ * picker stops at minutes, so the seconds are drawn here, for each image, so
+ * an output does not carry :00 and outputs sharing a minute do not share a
+ * second.
+ */
+function pickedDate(value) {
+  const m = typeof value === 'string' && value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], Math.floor(rnd() * 60));
+  return isNaN(d) ? null : d;
+}
+
+/** False, with the reason shown, when "Choose date and time" is selected without a valid date. */
+function dateChoiceReady() {
+  const choice = dateChoice();
+  if (choice.source !== 'choose' || choice.at) return true;
+  showToast('Choose a date and time first, or pick another Date taken option.', 'warning');
+  document.getElementById('inpChooseDate')?.focus();
+  return false;
+}
 
 function getOutputName(item) {
   if (item?.fakeStem) return `${item.fakeStem}.jpg`;
@@ -463,11 +503,18 @@ async function processRandomizeItem(item, options = {}) {
   if (!deferRender) renderCurrentItem();
 
   try {
-    const keepDate = !!document.getElementById('chkKeepDate')?.checked;
-    const orig = keepDate ? originalCaptureDate(item.origExif) : null;
-    const keep = keepDate ? (orig ? { at: orig } : { today: true }) : undefined;
+    const choice = dateChoice();
+    let keep;
+    if (choice.source === 'keep') {
+      const orig = originalCaptureDate(item.origExif);
+      keep = orig ? { at: orig } : { today: true };
+    } else if (choice.source === 'choose') {
+      if (!choice.at) throw new Error('Choose a date and time first.');
+      keep = { at: choice.at };
+    }
 
     const fake = generateFake({ keep });
+    item.dateSource = choice.source;
     item.keepDateDropped = fake.keepDateDropped;
     item.keptToday = fake.kept === 'today';
     // Render the pixel container and wrap the Adobe metadata segments around it.
@@ -495,7 +542,7 @@ async function processRandomizeItem(item, options = {}) {
     if (verified.warning) {
       showToast(`${verified.warning} Some sites strip metadata on upload.`, 'warning');
     } else if (item.keepDateDropped && !quiet) {
-      showToast(`${item.file.name}: ${KEEP_DATE_DROPPED[item.keepDateDropped]}, so a new date was generated instead.`, 'warning');
+      showToast(`${item.file.name}: ${KEEP_DATE_DROPPED[item.dateSource]?.[item.keepDateDropped] || 'its date could not be used'}, so a new date was generated instead.`, 'warning');
     } else if (item.keptToday && !quiet) {
       showToast(`${item.file.name}: its metadata carries no capture date to keep, so today's date was used, at a time already past in the generated place.`, 'info');
     } else if (!quiet) {
@@ -598,6 +645,7 @@ export const App = {
   async randomize() {
     const item = getActiveItem();
     if (!item || S.busy || item.processing) return;
+    if (!dateChoiceReady()) return;
     try {
       await processRandomizeItem(item);
       renderCurrentItem();
@@ -608,6 +656,8 @@ export const App = {
 
   async randomizeAll() {
     if (!S.items.length || S.busy) return;
+    if (!dateChoiceReady()) return;
+    const source = dateChoice().source;
     S.busy = true;
     const run = S.run;
     const failed = [];
@@ -654,11 +704,12 @@ export const App = {
       showToast(`${today} image${today === 1 ? '' : 's'} carried no capture date, so today's date was used, at a time already past in each generated place.`, 'info');
     }
     if (dropped) {
-      showToast(`${dropped} image${dropped === 1 ? '' : 's'} could not keep ${dropped === 1 ? 'its' : 'their'} original date (older than every camera the tool can name, or not yet reached in a US time zone), so new dates were generated.`, 'warning');
+      const what = source === 'choose' ? 'the chosen date' : `${dropped === 1 ? 'its' : 'their'} original date`;
+      showToast(`${dropped} image${dropped === 1 ? '' : 's'} could not keep ${what} (older than every camera the tool can name, or not yet reached in a US time zone), so new dates were generated.`, 'warning');
     }
-    // "Keep original date" was ticked: images from the same day keep that
-    // day, which links them to each other, not only to their originals.
-    if (document.getElementById('chkKeepDate')?.checked) {
+    // A kept or chosen date: images given the same day keep that day, which
+    // links them to each other, not only to their originals.
+    if (source !== 'random') {
       const byDay = new Map();
       for (const item of S.items) {
         if (!(item.fakeDate instanceof Date) || isNaN(item.fakeDate)) continue;

@@ -605,6 +605,15 @@ const EDITOR_SHARES = { phone: { lrc: 67.7, lr: 12.0 }, body: { lrc: 56.1, lr: 2
 /** The cameras offered: every phone, and the bodies whose profile digest was measured (see data.js). */
 const OFFERED = CAMERAS.filter(c => c.type === 'phone' || c.profileDigest);
 
+/**
+ * The first day some offered camera, and the firmware it reports, existed: no
+ * capture can be dated before it. The date picker uses it as its minimum.
+ */
+export const EARLIEST_CAPTURE = new Date(Math.min(...OFFERED.map(c => Math.max(
+  new Date(`${c.released}T00:00:00`).getTime(),
+  c.firmwareDate ? new Date(`${c.firmwareDate}T00:00:00`).getTime() : 0))));
+
+
 // ── Tag registration ─────────────────────────────────────────────
 
 const TAG_OFFSET_TIME           = 0x9010;
